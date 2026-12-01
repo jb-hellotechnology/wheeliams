@@ -15,7 +15,13 @@
 			<perch:label for="component_type">Component Type</perch:label>
 			<perch:input type="select" id="component_type" options="<perch:forms id="values-component_type">" required />
 		</div>
-		
+
+		<div>
+			<perch:label for="part_number">Part Number</perch:label>
+			<perch:input type="text" id="part_number" inputmode="numeric" pattern="[0-9]*" placeholder="Auto" />
+			<small class="help">Leave blank to auto-assign the next number in the series. Enter a specific number (e.g. 1584) to match your own numbering. Numbers only; it must not already exist.</small>
+		</div>
+
 		<div>
 			<perch:label for="part_issue_code">Part Issue Code</perch:label>
 			<perch:input type="select" id="part_issue_code" options="<perch:forms id="values-part_issue_code">" value="A" />

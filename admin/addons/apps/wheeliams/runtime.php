@@ -188,6 +188,13 @@
 			$dynamicFields .= '</dl>';
 			
 			$data['dynamicFields'] = $dynamicFields;
+
+			// Pre-fill the editable Part Number from the current code (manufactured),
+			// so staff can see/adjust it; blank on a new part means auto-assign.
+			if(($_GET['type'] ?? '') === 'manufactured' && !empty($data['partCode'])
+				&& preg_match('/^.*?-(\d+)-/', $data['partCode'], $pm)){
+				$data['part_number'] = $pm[1];
+			}
 			
 			$data['deletable'] = false;
 			// check for us in BOMs
@@ -523,8 +530,9 @@
 					$id   = $_GET['id'] ?? null;
 					$type = $data['type'] ?? null;
 					
-					// Everything else goes into dynamicFields
-					$excluded = ['wheeliams_settings_inputID', 'type', 'return_url'];
+					// Everything else goes into dynamicFields ('part_number' is a UI helper
+					// for setting the code number — it is not stored on its own).
+					$excluded = ['wheeliams_settings_inputID', 'type', 'return_url', 'part_number'];
 					$dynamicFields = array_diff_key($data, array_flip($excluded));
 
 					if($type=='manufactured'){
@@ -586,11 +594,19 @@
 							$code     = $existing['partCode'] ?? '';
 							// Structure: <PREFIX+TYPE>-<NUMBER>-[<HAND>-]<ISSUE>
 							if ($code !== '' && preg_match('/^.*?-(\d+)-(.*)$/', $code, $m)) {
-								$number    = $m[1];
+								$curNumber = $m[1];
 								$tailParts = explode('-', $m[2]); // e.g. ["C"] or ["LH","C"]
 								array_pop($tailParts);            // drop the old issue code (may be edited)
 								$mid       = $tailParts ? implode('-', $tailParts).'-' : ''; // "LH-" / "RH-" / ""
-								$record['partCode'] = strtoupper($data['part_no_prefix'].$data['component_type'].'-'.$number.'-'.$mid.$data['part_issue_code']);
+								// The number can be changed via the Part Number field; blank keeps it.
+								$manual = trim((string)($data['part_number'] ?? ''));
+								$number = ($manual !== '' && ctype_digit($manual)) ? str_pad($manual, 4, '0', STR_PAD_LEFT) : $curNumber;
+								$newCode = strtoupper($data['part_no_prefix'].$data['component_type'].'-'.$number.'-'.$mid.$data['part_issue_code']);
+								// Changing the number must not collide with an existing part.
+								if($newCode !== $code && $WheeliamsComponents->byPartCode($newCode)){
+									PerchUtil::redirect('/components/?type=manufactured&edit=1&id='.(int)$id.'&dup='.rawurlencode($newCode));
+								}
+								$record['partCode'] = $newCode;
 							} else {
 								unset($record['partCode']); // can't parse a number — leave the stored code untouched
 							}
@@ -609,18 +625,31 @@
 							'timestamp' => date('Y-m-d H:i:s'),
 						]);
 					} else {
+						// Manufactured parts can take a MANUAL number (to match the client's
+						// own numbering) or be auto-assigned the next in the series. Work the
+						// code out first so a duplicate manual number is rejected before we
+						// create anything.
+						$manualNumber = ($type==='manufactured') ? trim((string)($data['part_number'] ?? '')) : '';
+						$useManual    = ($manualNumber !== '' && ctype_digit($manualNumber));
+						if($useManual){
+							$num      = str_pad($manualNumber, 4, '0', STR_PAD_LEFT);
+							$wantCode = strtoupper($data['part_no_prefix'].$data['component_type'].'-'.$num.'-'.$data['part_issue_code']);
+							if($WheeliamsComponents->byPartCode($wantCode)){
+								// Already exists — don't create a duplicate; bounce back with a notice.
+								PerchUtil::redirect('/components/?type=manufactured&dup='.rawurlencode($wantCode));
+							}
+							$record['partCode'] = $wantCode;
+						}
+
 						$result = $WheeliamsComponents->create($record);
 						$component = $WheeliamsComponents->find($result->perch3_wheeliams_componentID());
-						
-						if($type=='manufactured'){
-							// Number comes from a per-series counter (prefix+component type),
-							// NOT the shared-table row id, so each series increments on its own.
+
+						if($type==='manufactured' && !$useManual){
+							// No manual number — assign the next in the series (continues from
+							// the highest existing number).
 							$number = wheeliams_consume_part_number($data['part_no_prefix'], $data['component_type']);
 							$partCode = strtoupper($data['part_no_prefix'].$data['component_type'].'-'.$number.'-'.$data['part_issue_code']);
-							$record = [
-								'partCode' => $partCode
-							];
-							$component->update($record);
+							$component->update(['partCode' => $partCode]);
 						}
 						
 						// Log the creation

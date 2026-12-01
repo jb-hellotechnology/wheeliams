@@ -28,6 +28,9 @@ perch_layout('header');
 			}
 			echo '<h1>'.$title.'</h1>';
 		}
+		if(!empty($_GET['dup'])){
+			echo '<p class="alert error">Part code <strong>'.htmlspecialchars($_GET['dup']).'</strong> already exists &mdash; nothing was saved. Choose a different Part Number.</p>';
+		}
 		if($_GET['delete'] && $_GET['id']){
 			/* DELETE ITEM */
 
