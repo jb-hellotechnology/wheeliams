@@ -600,11 +600,19 @@
 								$mid       = $tailParts ? implode('-', $tailParts).'-' : ''; // "LH-" / "RH-" / ""
 								// The number can be changed via the Part Number field; blank keeps it.
 								$manual = trim((string)($data['part_number'] ?? ''));
-								$number = ($manual !== '' && ctype_digit($manual)) ? str_pad($manual, 4, '0', STR_PAD_LEFT) : $curNumber;
+								$useManualNum  = ($manual !== '' && ctype_digit($manual));
+								$number        = $useManualNum ? str_pad($manual, 4, '0', STR_PAD_LEFT) : $curNumber;
+								$numberChanged = $useManualNum && ((int)$number !== (int)$curNumber);
 								$newCode = strtoupper($data['part_no_prefix'].$data['component_type'].'-'.$number.'-'.$mid.$data['part_issue_code']);
-								// Changing the number must not collide with an existing part.
-								if($newCode !== $code && $WheeliamsComponents->byPartCode($newCode)){
-									PerchUtil::redirect('/components/?type=manufactured&edit=1&id='.(int)$id.'&dup='.rawurlencode($newCode));
+								if($numberChanged){
+									// Moving to a new number: it must be free across all prefixes.
+									$conflict = wheeliams_part_number_conflict($number, (int)$id);
+									if($conflict){
+										PerchUtil::redirect('/components/?type=manufactured&edit=1&id='.(int)$id.'&dupcode='.rawurlencode($conflict));
+									}
+								}elseif($newCode !== $code && $WheeliamsComponents->byPartCode($newCode)){
+									// Same number, but prefix/issue edit landed on an existing code.
+									PerchUtil::redirect('/components/?type=manufactured&edit=1&id='.(int)$id.'&dupcode='.rawurlencode($newCode));
 								}
 								$record['partCode'] = $newCode;
 							} else {
@@ -632,13 +640,13 @@
 						$manualNumber = ($type==='manufactured') ? trim((string)($data['part_number'] ?? '')) : '';
 						$useManual    = ($manualNumber !== '' && ctype_digit($manualNumber));
 						if($useManual){
-							$num      = str_pad($manualNumber, 4, '0', STR_PAD_LEFT);
-							$wantCode = strtoupper($data['part_no_prefix'].$data['component_type'].'-'.$num.'-'.$data['part_issue_code']);
-							if($WheeliamsComponents->byPartCode($wantCode)){
-								// Already exists — don't create a duplicate; bounce back with a notice.
-								PerchUtil::redirect('/components/?type=manufactured&dup='.rawurlencode($wantCode));
+							$num = str_pad($manualNumber, 4, '0', STR_PAD_LEFT);
+							// The number must be free across ALL prefixes (global sequence).
+							$conflict = wheeliams_part_number_conflict($num);
+							if($conflict){
+								PerchUtil::redirect('/components/?type=manufactured&dupcode='.rawurlencode($conflict));
 							}
-							$record['partCode'] = $wantCode;
+							$record['partCode'] = strtoupper($data['part_no_prefix'].$data['component_type'].'-'.$num.'-'.$data['part_issue_code']);
 						}
 
 						$result = $WheeliamsComponents->create($record);
@@ -3155,31 +3163,35 @@ GRAPHQL;
 	 *
 	 * Returns the next sequential number as a zero-padded 4-digit string.
 	 */
-	function wheeliams_consume_part_number($prefix, $componentType){
-		wheeliams_counters_install();
+	function wheeliams_consume_part_number($prefix=null, $componentType=null){
+		// Part numbers are a SINGLE GLOBAL sequence across ALL manufactured parts —
+		// the A02 / A06 / A11 … prefix is a category, NOT a separate number space.
+		// So the next number is one more than the highest number used by ANY
+		// manufactured part, which means AUTO never reuses a number already taken
+		// under another prefix (the bug the client hit: A02 got 1535, but 1535 was
+		// already A06-1535). The prefix/type args are unused now — kept so the
+		// existing call sites don't need changing.
 		$db     = PerchDB::fetch();
-		$series = strtoupper($prefix.$componentType);
-		$key    = 'part:'.$series;
-
-		// Continue the sequence from the highest number ACTUALLY present in this
-		// series, so a new part follows straight on from the existing/imported
-		// data (after A02-1534 comes A02-1535). A stored counter was used before,
-		// but it drifted far ahead of the real data when test parts were created
-		// and later deleted (deletes never decremented it), so new parts jumped to
-		// e.g. A02-4588 and "went missing" from where staff looked for them. The
-		// live MAX is the source of truth; the counter row is kept only as a cache.
 		$maxRow = $db->get_row(
 			"SELECT MAX(CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(partCode,'-',2),'-',-1) AS UNSIGNED)) AS m "
-			."FROM perch3_wheeliams_components WHERE type='manufactured' AND partCode LIKE ".$db->pdb($series.'-%'));
+			."FROM perch3_wheeliams_components WHERE type='manufactured'");
 		$next = (($maxRow && $maxRow['m'] !== null) ? (int)$maxRow['m'] : 0) + 1;
-
-		$row = $db->get_row('SELECT cval FROM perch3_wheeliams_counters WHERE ckey='.$db->pdb($key));
-		if($row){
-			$db->execute('UPDATE perch3_wheeliams_counters SET cval='.(int)$next.' WHERE ckey='.$db->pdb($key));
-		}else{
-			$db->insert('perch3_wheeliams_counters', array('ckey' => $key, 'cval' => $next));
-		}
 		return str_pad($next, 4, '0', STR_PAD_LEFT);
+	}
+
+	/* Does a part number already exist on any manufactured part (any prefix)?
+	   Returns the conflicting part code, or null. Optionally excludes one row (for
+	   edits). Part numbers are globally unique for new parts; only legacy LH/RH
+	   pairs historically share a number, which is why edits only check on change. */
+	function wheeliams_part_number_conflict($number, $excludeID=0){
+		$db  = PerchDB::fetch();
+		$n   = (int)$number;
+		$sql = "SELECT partCode FROM perch3_wheeliams_components WHERE type='manufactured' "
+			 . "AND CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(partCode,'-',2),'-',-1) AS UNSIGNED) = ".$n;
+		if((int)$excludeID){ $sql .= " AND perch3_wheeliams_componentID <> ".(int)$excludeID; }
+		$sql .= " LIMIT 1";
+		$row = $db->get_row($sql);
+		return $row ? $row['partCode'] : null;
 	}
 
 	/* Distinct suppliers / component types / process types present in a run. */

@@ -28,8 +28,8 @@ perch_layout('header');
 			}
 			echo '<h1>'.$title.'</h1>';
 		}
-		if(!empty($_GET['dup'])){
-			echo '<p class="alert error">Part code <strong>'.htmlspecialchars($_GET['dup']).'</strong> already exists &mdash; nothing was saved. Choose a different Part Number.</p>';
+		if(!empty($_GET['dupcode'])){
+			echo '<p class="alert error">That part number is already in use by <strong>'.htmlspecialchars($_GET['dupcode']).'</strong> &mdash; nothing was saved. Part numbers run as one sequence across all prefixes, so pick a free number or leave Part Number blank to use <strong>Auto</strong>.</p>';
 		}
 		if($_GET['delete'] && $_GET['id']){
 			/* DELETE ITEM */
